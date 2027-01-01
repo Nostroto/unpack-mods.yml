@@ -1,7 +1,6 @@
 name: Build mod zips
 on:
   push:
-    paths: ['**.zip']
   workflow_dispatch:
 
 jobs:
@@ -18,32 +17,39 @@ jobs:
           gradle-version: '8.8'
       - name: Unpack and build every zip
         run: |
-          shopt -s nullglob
-          mkdir -p "$RUNNER_TEMP/jars"
+          mkdir -p "$RUNNER_TEMP/jars" "$RUNNER_TEMP/src"
           failed=0
           found=0
-          for zip in *.zip; do
+
+          build() {  # $1 = folder to search, $2 = mod name
+            gradlefile=$(find "$1" -name build.gradle | head -n 1)
+            if [ -z "$gradlefile" ]; then echo "::error::No build.gradle in $2"; failed=1; return; fi
+            project=$(dirname "$gradlefile")
+            if gradle -p "$project" build --stacktrace; then
+              mkdir -p "$RUNNER_TEMP/jars/$2"
+              cp "$project"/build/libs/*.jar "$RUNNER_TEMP/jars/$2/"
+            else
+              echo "::error::Could not build $2"; failed=1
+            fi
+          }
+
+          echo "Files in the repository:"
+          find . -type f -not -path './.git/*'
+
+          while IFS= read -r -d '' zip; do
             found=1
-            name="${zip%.zip}"
+            name=$(basename "$zip")
+            name="${name%.*}"
             dir="$RUNNER_TEMP/src/$name"
             mkdir -p "$dir"
-            echo "::group::$zip"
-            if unzip -q "$zip" -d "$dir"; then
-              gradlefile=$(find "$dir" -name build.gradle | head -n 1)
-              if [ -n "$gradlefile" ] && gradle -p "$(dirname "$gradlefile")" build --stacktrace; then
-                mkdir -p "$RUNNER_TEMP/jars/$name"
-                cp "$(dirname "$gradlefile")"/build/libs/*.jar "$RUNNER_TEMP/jars/$name/"
-              else
-                echo "::error::Could not build $zip"
-                failed=1
-              fi
-            else
-              echo "::error::Could not unzip $zip"
-              failed=1
-            fi
-            echo "::endgroup::"
-          done
-          if [ "$found" = 0 ]; then echo "::error::No zip files in the top level of the repository"; failed=1; fi
+            if unzip -qo "$zip" -d "$dir"; then build "$dir" "$name"; else echo "::error::Could not unzip $zip"; failed=1; fi
+          done < <(find . -iname '*.zip' -not -path './.git/*' -print0)
+
+          # no zips: build a mod that was uploaded already unzipped
+          if [ "$found" = 0 ]; then
+            if [ -n "$(find . -name build.gradle)" ]; then build . mod
+            else echo "::error::No zip file or mod found. Upload the mod zip to this repository."; failed=1; fi
+          fi
           exit $failed
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,4 +1,4 @@
-name: Build mod zips
+name: Build newest mod zip
 on:
   push:
   workflow_dispatch:
@@ -8,6 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -15,45 +17,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.8'
-      - name: Unpack and build every zip
+      - name: Find the newest zip and unpack it
+        id: pick
         run: |
-          mkdir -p "$RUNNER_TEMP/jars" "$RUNNER_TEMP/src"
-          failed=0
-          found=0
-
-          build() {  # $1 = folder to search, $2 = mod name
-            gradlefile=$(find "$1" -name build.gradle | head -n 1)
-            if [ -z "$gradlefile" ]; then echo "::error::No build.gradle in $2"; failed=1; return; fi
-            project=$(dirname "$gradlefile")
-            if gradle -p "$project" build --stacktrace; then
-              mkdir -p "$RUNNER_TEMP/jars/$2"
-              cp "$project"/build/libs/*.jar "$RUNNER_TEMP/jars/$2/"
-            else
-              echo "::error::Could not build $2"; failed=1
-            fi
-          }
-
-          echo "Files in the repository:"
-          find . -type f -not -path './.git/*'
-
-          while IFS= read -r -d '' zip; do
-            found=1
-            name=$(basename "$zip")
-            name="${name%.*}"
-            dir="$RUNNER_TEMP/src/$name"
-            mkdir -p "$dir"
-            if unzip -qo "$zip" -d "$dir"; then build "$dir" "$name"; else echo "::error::Could not unzip $zip"; failed=1; fi
-          done < <(find . -iname '*.zip' -not -path './.git/*' -print0)
-
-          # no zips: build a mod that was uploaded already unzipped
-          if [ "$found" = 0 ]; then
-            if [ -n "$(find . -name build.gradle)" ]; then build . mod
-            else echo "::error::No zip file or mod found. Upload the mod zip to this repository."; failed=1; fi
-          fi
-          exit $failed
+          newest=$(git -c core.quotePath=false ls-files | grep -i '\.zip$' | while IFS= read -r f; do
+            printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$f")" "$f"
+          done | sort -t $'\t' -k1,1n -k2,2V | tail -n 1 | cut -f2)
+          if [ -z "$newest" ]; then echo "::error::No zip file found. Upload a mod zip."; exit 1; fi
+          name=$(basename "$newest")
+          name=$(echo "${name%.*}" | tr -c 'A-Za-z0-9._\n-' '_')
+          echo "Building $newest"
+          unzip -q "$newest" -d "$RUNNER_TEMP/src"
+          gradlefile=$(find "$RUNNER_TEMP/src" -name build.gradle | head -n 1)
+          if [ -z "$gradlefile" ]; then echo "::error::$newest is not a mod project zip"; exit 1; fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$gradlefile")" >> "$GITHUB_OUTPUT"
+      - name: Build the mod
+        run: gradle -p "${{ steps.pick.outputs.dir }}" build --stacktrace
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: mods
-          path: ${{ runner.temp }}/jars
-          if-no-files-found: warn
+          name: ${{ steps.pick.outputs.name }}
+          path: ${{ steps.pick.outputs.dir }}/build/libs/*.jar

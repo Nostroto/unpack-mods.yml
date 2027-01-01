@@ -1,0 +1,53 @@
+name: Build mod zips
+on:
+  push:
+    paths: ['**.zip']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.8'
+      - name: Unpack and build every zip
+        run: |
+          shopt -s nullglob
+          mkdir -p "$RUNNER_TEMP/jars"
+          failed=0
+          found=0
+          for zip in *.zip; do
+            found=1
+            name="${zip%.zip}"
+            dir="$RUNNER_TEMP/src/$name"
+            mkdir -p "$dir"
+            echo "::group::$zip"
+            if unzip -q "$zip" -d "$dir"; then
+              gradlefile=$(find "$dir" -name build.gradle | head -n 1)
+              if [ -n "$gradlefile" ] && gradle -p "$(dirname "$gradlefile")" build --stacktrace; then
+                mkdir -p "$RUNNER_TEMP/jars/$name"
+                cp "$(dirname "$gradlefile")"/build/libs/*.jar "$RUNNER_TEMP/jars/$name/"
+              else
+                echo "::error::Could not build $zip"
+                failed=1
+              fi
+            else
+              echo "::error::Could not unzip $zip"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$found" = 0 ]; then echo "::error::No zip files in the top level of the repository"; failed=1; fi
+          exit $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mods
+          path: ${{ runner.temp }}/jars
+          if-no-files-found: warn
